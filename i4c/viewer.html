@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>isaac4connectome viewer</title>
+<style>
+  html[data-theme=dark] { color-scheme: dark; --bg: #16181c; --fg: #d8dbe0; --line: #2c3037; --stage: #0e0f12; --dim: #8f96a3;
+    --ctl: #23262c; --ctl-line: #3a3f48; --ctl-hover: #2f333b; --row-hover: #20232a; --link: #8ecbff;
+    --stats: #9fe3a8; --warn: #ffd27a; --chip: rgba(0,0,0,.55); --thumb: #3a3f48; }
+  html[data-theme=light] { color-scheme: light; --bg: #f5f6f8; --fg: #1d2129; --line: #d5d9e0; --stage: #e6e8ec; --dim: #667080;
+    --ctl: #ffffff; --ctl-line: #c3c8d1; --ctl-hover: #eceef2; --row-hover: #e9ecf1; --link: #0b62c4;
+    --stats: #0b6b2b; --warn: #8a5a00; --chip: rgba(255,255,255,.85); --thumb: #b9bfca; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); font: 13px/1.4 -apple-system, "Segoe UI", sans-serif; }
+  #app { display: flex; height: 100%; }
+  #side { width: 310px; flex: none; padding: 10px; box-sizing: border-box; overflow-y: auto; overflow-x: hidden; border-right: 1px solid var(--line); }
+  #main { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; background: var(--stage); min-width: 0; }
+  #stage { position: relative; cursor: grab; user-select: none; touch-action: none; }
+  #stage.drag { cursor: grabbing; }
+  #stage > * { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; -webkit-user-drag: none; pointer-events: none; }
+  #stats { position: absolute; left: 10px; bottom: 8px; font: 12px ui-monospace, Menlo, monospace; color: var(--stats); background: var(--chip); padding: 3px 7px; border-radius: 4px; }
+  #msg { position: absolute; left: 10px; top: 8px; color: var(--warn); background: var(--chip); padding: 3px 7px; border-radius: 4px; }
+  #msg:empty { display: none; }
+  #head { display: flex; align-items: center; justify-content: space-between; margin: 0 0 8px; }
+  h1 { font-size: 14px; margin: 0; } h2 { font-size: 12px; margin: 12px 0 4px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+  select, button { background: var(--ctl); color: var(--fg); border: 1px solid var(--ctl-line); border-radius: 4px; padding: 3px 7px; font: inherit; }
+  #scene { flex: 1; min-width: 0; max-width: 215px; }
+  button:hover { background: var(--ctl-hover); cursor: pointer; }
+  label { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; white-space: nowrap; }
+  .row { display: flex; align-items: center; gap: 6px; margin: 3px 0; flex-wrap: wrap; }
+  [hidden] { display: none !important; }          /* the rules above would otherwise override the hidden attribute */
+  #modes label { margin-right: 2px; }
+  .slider { display: grid; grid-template-columns: 14px 1fr 44px; align-items: center; gap: 6px; }
+  .slider input { width: 100%; }
+  #side, #neurons { scrollbar-color: var(--thumb) var(--bg); }
+  #neurons { max-height: 38vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; }
+  .n { display: grid; grid-template-columns: 18px 14px 1fr auto; gap: 6px; align-items: center; padding: 2px 6px; }
+  .n:hover { background: var(--row-hover); } .n .id { cursor: pointer; font-family: ui-monospace, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; }
+  .sw { width: 12px; height: 12px; border-radius: 2px; }
+  .dim { color: var(--dim); } #info { font-size: 12px; } #info a { color: var(--link); cursor: pointer; font-family: ui-monospace, Menlo, monospace; }
+</style>
+<script>
+// theme: ?theme=light|dark, else the last choice, else the system setting; set before the first paint
+(function () {
+  let t = new URLSearchParams(location.search).get("theme");
+  try { t = t || localStorage.getItem("i4c-theme"); } catch (e) {}
+  if (t !== "light" && t !== "dark") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+})();
+</script>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <div id="head"><h1>isaac4connectome</h1><button id="theme" title="switch between the light and the dark theme"></button></div>
+    <div class="row"><select id="scene"></select><button id="load">Load</button></div>
+    <div class="dim" id="sceneinfo"></div>
+    <h2>View</h2>
+    <div class="row" id="modes">
+      <label title="the neurons' meshes, rendered by RTX"><input type="radio" name="mode" value="mesh" checked>mesh (RTX)</label>
+      <label title="the neurons' voxels, textured by EM"><input type="radio" name="mode" value="seg">voxels</label>
+      <label title="raw EM membranes"><input type="radio" name="mode" value="em">EM</label>
+      <label title="medial skeleton: tubes with the inscribed radius"><input type="radio" name="mode" value="skeleton">skeleton</label>
+      <label title="Gaussian blobs: ellipsoids with the same moments as the neuron's pieces"><input type="radio" name="mode" value="blobs">blobs</label>
+    </div>
+    <div class="row" id="thinrow" hidden><label><input type="checkbox" id="thin">thin skeleton (fixed radius)</label></div>
+    <div class="row" id="buildrow" hidden><span class="dim">not computed for this scene yet</span><button id="build">Build</button></div>
+    <div class="dim" id="shapeinfo"></div>
+    <div class="row">
+      <label><input type="checkbox" id="slices" checked>EM slices</label>
+      <label><input type="checkbox" id="syn">synapses</label>
+    </div>
+    <div class="row">
+      <label title="While the view moves, this computer draws a copy of the geometry that it downloaded once and keeps in the browser cache: no network per frame. Off: every frame comes from the server."><input type="checkbox" id="local" checked>local preview</label>
+      <label title="When the view has been still for a moment, show the server's full-quality frame"><input type="checkbox" id="refine" checked>server frame when still</label>
+    </div>
+    <div class="row"><label><input type="checkbox" id="rotate">auto-rotate</label><button id="reset">Reset view</button><span class="dim">drag: orbit · wheel: zoom</span></div>
+    <div class="dim" id="geo"></div>
+    <h2>Slices (voxel index)</h2>
+    <div class="slider"><span>x</span><input type="range" id="sx" min="0" max="1" value="0"><span id="vx" class="dim"></span></div>
+    <div class="slider"><span>y</span><input type="range" id="sy" min="0" max="1" value="0"><span id="vy" class="dim"></span></div>
+    <div class="slider"><span>z</span><input type="range" id="sz" min="0" max="1" value="0"><span id="vz" class="dim"></span></div>
+    <h2>Neurons <span id="count" class="dim"></span></h2>
+    <div class="row"><button id="top5">Top 5</button><button id="top20">Top 20</button><button id="all">All</button></div>
+    <div id="neurons"></div>
+    <h2>Selected neuron</h2>
+    <div id="info" class="dim">click an id</div>
+  </div>
+  <div id="main">
+    <div id="stage"><canvas id="gl"></canvas><img id="view" alt="" draggable="false"></div>
+    <div id="msg">connecting…</div>
+    <div id="stats"></div>
+  </div>
+</div>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const Q = new URLSearchParams(location.search);
+// test hook: keep the page's load event pending on a slow local image so a headless screenshot sees rendered frames
+if ((Q.get("hold") || "").startsWith("http://127.0.0.1:")) document.write('<img hidden src="' + encodeURI(Q.get("hold")) + '">');
+
+const HOME = { az: -45, el: 26.3, zoom: 1 };
+const MODES = ["mesh", "seg", "em", "skeleton", "blobs"];
+const BUDGET = 150000;                         // triangles of the simplified meshes kept on this computer, per selection
+const BG = [214, 214, 214];                    // the server's background (0.84)
+const S = { ...HOME, ids: [], mode: MODES.includes(Q.get("mode")) ? Q.get("mode") : "mesh", thin: Q.get("thin") === "1",
+            slices: Q.get("slices") !== "0", syn: false, refine: Q.get("refine") !== "0", local: Q.get("local") !== "0", rotate: Q.get("rotate") === "1",
+            scene: null, info: null, neurons: [], bbox: {}, busy: false, dirty: false, seq: 0, timer: null, url: null,
+            times: [], ltimes: [], frames: 0, peak: 0, lastStill: null, shown: "",
+            stop: Number(Q.get("stop") || 0),      // test: switch auto-rotate off after this many frames
+            check: Q.get("selfcheck") === "1" };   // test: compare the local drawing with the server's frame
+
+// segment ids can exceed 2^53 (MICrONS): keep every long integer as a string
+const parse = (t) => JSON.parse(t.replace(/([:\[,]\s*)(\d{16,})(?=\s*[,\]}])/g, '$1"$2"'));
+const msg = (t) => { $("msg").textContent = t || ""; };
+
+async function call(cmd, args = {}, inline = false) {
+  const t0 = performance.now();
+  const r = await fetch("/call", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cmd, args, inline }) });
+  if (inline && (r.headers.get("Content-Type") || "").startsWith("image/")) {
+    const meta = parse(r.headers.get("X-I4C-Result") || "{}");
+    return { blob: await r.blob(), meta: meta.result || {}, rt: performance.now() - t0 };
+  }
+  const j = parse(await r.text());
+  if (!j.ok) throw new Error(j.error || "server error");
+  return j.result;
+}
+
+// data this computer keeps: a GET whose URL names the scene version, so the browser's own cache holds it
+async function data(cmd, args) {
+  const t0 = performance.now();
+  const r = await fetch(`/data?cmd=${cmd}&v=${encodeURIComponent(S.info.version)}&args=${encodeURIComponent(JSON.stringify(args))}`);
+  if (!r.ok) { let e = "server error"; try { e = parse(await r.text()).error || e; } catch (x) {} throw new Error(e); }
+  const meta = (parse(r.headers.get("X-I4C-Result") || "{}").result) || {};
+  if ((r.headers.get("Content-Type") || "").startsWith("image/")) return { blob: await r.blob(), meta, s: (performance.now() - t0) / 1000 };
+  const buf = await r.arrayBuffer(), n = new Uint32Array(buf, 0, 1)[0];
+  const head = parse(new TextDecoder().decode(new Uint8Array(buf, 4, n))), arrays = {};
+  const T = { uint16: Uint16Array, uint32: Uint32Array, float32: Float32Array };
+  for (const a of head.arrays) arrays[a.name] = new T[a.dtype](buf, 4 + n + a.offset, a.count);
+  return { head, arrays, meta, s: (performance.now() - t0) / 1000 };
+}
+
+function rgb(id) {              // same hash as i4c.ingest.color_for -> [r, g, b] in 0..1
+  const b = BigInt(id);
+  const h = Number((b * 0x9E3779B1n) & 0xFFFFFFFFn) / 2 ** 32;
+  const s = 0.55 + 0.35 * Number((b * 0x85EBCA6Bn) & 0xFFFFn) / 65535, v = 0.75 + 0.25 * Number((b * 0xC2B2AE35n) & 0xFFFFn) / 65535;
+  const i = Math.floor(h * 6), f = h * 6 - i, p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  return [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i % 6];
+}
+const color = (id) => `rgb(${rgb(id).map((x) => Math.round(x * 255)).join(",")})`;
+
+const direction = () => { const a = S.az * Math.PI / 180, e = S.el * Math.PI / 180; return [Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), Math.sin(e)]; };
+const viewArgs = () => ({ direction: direction(), zoom: S.zoom, ids: S.ids.length ? S.ids : null, slices: S.slices, synapses: S.syn });
+const isShape = () => S.mode === "skeleton" || S.mode === "blobs";
+const haveShapes = () => !!(S.info && S.info.shapes && S.info.shapes.available);
+
+// ------------------------------------------------------------------ local drawing (WebGL 2)
+const GL = { gl: null, raf: 0 };
+const G = { key: null, loading: null, failed: null, mesh: null, blobs: null, atoms: null, edges: null, slice: {}, note: "" };
+
+const VS_HEAD = `#version 300 es
+precision highp float;
+uniform mat4 uVP;
+out vec3 vW; out vec3 vN; out vec3 vCol;`;
+const FS_LIT = `#version 300 es
+precision highp float;
+uniform vec3 uEye; uniform float uFlat; uniform float uSoft;
+in vec3 vW; in vec3 vN; in vec3 vCol; out vec4 o;
+void main() {
+  vec3 n = uFlat > 0.5 ? cross(dFdx(vW), dFdy(vW)) : vN;
+  float a = abs(dot(normalize(n), normalize(vW - uEye)));
+  // uSoft 0: shaded like the server's fast view; 1: pale and soft, close to the RTX frame that replaces it at rest
+  o = vec4(mix(vCol * (0.25 + 0.75 * a), mix(vCol, vec3(1.0), 0.42) * (0.62 + 0.38 * a), uSoft), 1.0);
+}`;
+const SHADERS = {
+  mesh: [VS_HEAD + `
+layout(location = 0) in vec3 aQ;
+uniform vec3 uLo; uniform vec3 uSpan; uniform vec3 uCol;
+void main() { vW = uLo + aQ * uSpan; vN = vec3(0.0, 0.0, 1.0); vCol = uCol; gl_Position = uVP * vec4(vW, 1.0); }`, FS_LIT],
+  ball: [VS_HEAD + `
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 iC; layout(location = 2) in vec3 iM0; layout(location = 3) in vec3 iM1; layout(location = 4) in vec3 iM2;
+layout(location = 5) in vec3 iCol;
+uniform float uRad;
+void main() {
+  mat3 M = uRad > 0.0 ? mat3(uRad) : mat3(iM0, iM1, iM2);
+  vW = iC + M * aPos; vN = transpose(inverse(M)) * aPos; vCol = iCol; gl_Position = uVP * vec4(vW, 1.0);
+}`, FS_LIT],
+  tube: [VS_HEAD + `
+layout(location = 0) in vec3 aCST;
+layout(location = 1) in vec4 iA; layout(location = 2) in vec4 iB; layout(location = 5) in vec3 iCol;
+uniform float uRad;
+void main() {
+  vec3 ax = normalize(iB.xyz - iA.xyz);
+  vec3 e1 = normalize(cross(ax, abs(ax.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0))), e2 = cross(ax, e1);
+  vec3 d = aCST.x * e1 + aCST.y * e2;
+  float r = uRad > 0.0 ? uRad : mix(iA.w, iB.w, aCST.z);
+  vW = mix(iA.xyz, iB.xyz, aCST.z) + r * d; vN = d; vCol = iCol; gl_Position = uVP * vec4(vW, 1.0);
+}`, FS_LIT],
+  slice: [`#version 300 es
+precision highp float;
+uniform mat4 uVP;
+layout(location = 0) in vec3 aPos; layout(location = 1) in vec2 aUV; out vec2 vUV;
+void main() { vUV = aUV; gl_Position = uVP * vec4(aPos, 1.0); }`, `#version 300 es
+precision highp float;
+uniform sampler2D uTex; in vec2 vUV; out vec4 o;
+void main() { o = vec4(texture(uTex, vUV).rgb, 1.0); }`],
+};
+
+function initGL() {
+  const gl = $("gl").getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
+  if (!gl) return false;
+  GL.prog = {};
+  for (const [name, [vs, fs]] of Object.entries(SHADERS)) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(`shader ${name}: ${gl.getShaderInfoLog(sh)}`);
+      gl.attachShader(p, sh);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`program ${name}: ${gl.getProgramInfoLog(p)}`);
+    const u = {};
+    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+    GL.prog[name] = { p, u };
+  }
+  // templates: unit spheres (80 and 320 triangles) and an 8-sided tube between two ends
+  GL.sphere = [icosphere(1), icosphere(2)].map((m) => ({ vb: buffer(gl, gl.ARRAY_BUFFER, m.v), ib: buffer(gl, gl.ELEMENT_ARRAY_BUFFER, m.f), n: m.f.length }));
+  const cst = [], ci = [];
+  for (let k = 0; k < 8; k++) {
+    const a = k * Math.PI / 4; cst.push(Math.cos(a), Math.sin(a), 0, Math.cos(a), Math.sin(a), 1);
+    const i = 2 * k, j = 2 * ((k + 1) % 8); ci.push(i, j, i + 1, i + 1, j, j + 1);
+  }
+  GL.tube = { vb: buffer(gl, gl.ARRAY_BUFFER, new Float32Array(cst)), ib: buffer(gl, gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(ci)), n: ci.length };
+  gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+  GL.gl = gl;
+  return true;
+}
+
+function buffer(gl, target, arr) { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, arr, gl.STATIC_DRAW); return b; }
+
+function icosphere(level) {
+  const t = (1 + Math.sqrt(5)) / 2;
+  let v = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]];
+  let f = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+           [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+  for (let l = 0; l < level; l++) {
+    const mid = new Map(), g = [];
+    const m = (a, b) => { const k = a < b ? a * 65536 + b : b * 65536 + a; if (!mid.has(k)) { mid.set(k, v.length); v.push([0, 1, 2].map((i) => (v[a][i] + v[b][i]) / 2)); } return mid.get(k); };
+    for (const [a, b, c] of f) { const ab = m(a, b), bc = m(b, c), ca = m(c, a); g.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]); }
+    f = g;
+  }
+  v = v.map((p) => { const n = Math.hypot(...p); return p.map((x) => x / n); });
+  return { v: new Float32Array(v.flat()), f: new Uint16Array(f.flat()) };
+}
+
+// instanced set: `attrs` = [location, size, offset in floats] over rows of `stride` floats; colours per instance from the owner column
+function instanced(template, rows, stride, attrs, ownerCol, ids) {
+  const gl = GL.gl, n = rows.length / stride, vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, template.vb); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, template.ib);
+  const rb = buffer(gl, gl.ARRAY_BUFFER, rows);
+  for (const [loc, size, off] of attrs) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride * 4, off * 4); gl.vertexAttribDivisor(loc, 1); }
+  const table = ids.map(rgb), col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) col.set(table[rows[i * stride + ownerCol]], i * 3);
+  const cb = buffer(gl, gl.ARRAY_BUFFER, col);
+  gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 3, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(5, 1);
+  gl.bindVertexArray(null);
+  return { vao, n, count: template.n, buffers: [rb, cb] };
+}
+
+function release(o) { if (!o) return; const gl = GL.gl; for (const b of o.buffers || []) gl.deleteBuffer(b); if (o.vao) gl.deleteVertexArray(o.vao); }
+
+function upload(kind, d) {
+  const gl = GL.gl;
+  for (const k of ["mesh", "blobs", "atoms", "edges"]) { release(G[k]); G[k] = null; }
+  if (kind === "meshes") {
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    const vb = buffer(gl, gl.ARRAY_BUFFER, d.arrays.pos);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 0, 0);
+    const ib = buffer(gl, gl.ELEMENT_ARRAY_BUFFER, d.arrays.tri);
+    gl.bindVertexArray(null);
+    G.mesh = { vao, buffers: [vb, ib], lo: d.head.q_lo, span: d.head.q_span, tris: d.head.triangles,
+               parts: d.head.parts.map(([id, v0, nv, t0, nt]) => ({ col: rgb(id), t0, nt })) };
+    return `${d.head.triangles.toLocaleString()} triangles (simplified from ${d.head.full_triangles.toLocaleString()})`;
+  }
+  const ids = d.head.ids;
+  if (d.arrays.blobs) G.blobs = instanced(GL.sphere[d.arrays.blobs.length / 13 > 20000 ? 0 : 1], d.arrays.blobs, 13, [[1, 3, 0], [2, 3, 3], [3, 3, 6], [4, 3, 9]], 12, ids);
+  if (d.arrays.atoms) {
+    const a = d.arrays.atoms, n = a.length / 5, rows = new Float32Array(n * 13);
+    for (let i = 0; i < n; i++) { const r = a[i * 5 + 3], o = i * 13; rows.set(a.subarray(i * 5, i * 5 + 3), o); rows[o + 3] = rows[o + 7] = rows[o + 11] = r; rows[o + 12] = a[i * 5 + 4]; }
+    G.atoms = instanced(GL.sphere[0], rows, 13, [[1, 3, 0], [2, 3, 3], [3, 3, 6], [4, 3, 9]], 12, ids);
+    G.edges = instanced(GL.tube, d.arrays.edges, 9, [[1, 4, 0], [2, 4, 4]], 8, ids);
+    G.thinRadius = d.head.thin_radius_um;
+  }
+  const c = d.head.counts;
+  return c.blobs !== undefined ? `${c.blobs.toLocaleString()} blobs` : `${c.atoms.toLocaleString()} skeleton points, ${c.edges.toLocaleString()} links`;
+}
+
+const geoKind = () => (isShape() ? S.mode : "meshes");
+const geoKey = () => `${geoKind()}|${S.info.version}|${S.ids.length ? S.ids.join(",") : "all"}`;
+// modes that this computer can draw itself (raw EM volume: no local version)
+const localOK = () => S.local && !!GL.gl && !!S.info && S.mode !== "em" && (!isShape() || haveShapes()) && G.failed !== geoKey();
+const localReady = () => localOK() && G.key === geoKey();
+
+async function ensureGeometry() {
+  const key = geoKey();
+  if (G.key === key || G.loading === key) return;
+  G.loading = key;
+  $("geo").textContent = "downloading the geometry for the local preview…";
+  try {
+    const kind = geoKind(), ids = S.ids.length ? S.ids : null;
+    const d = kind === "meshes" ? await data("local_meshes", { ids, budget_triangles: BUDGET }) : await data("local_shapes", { ids, kinds: [kind] });
+    if (G.loading !== key) return;                       // the selection changed meanwhile
+    const what = upload(kind, d);
+    G.key = key; G.loading = null;
+    G.note = `${what}; ${((d.meta.sent_bytes || 0) / 1024).toFixed(0)} kB, ${d.s.toFixed(2)} s`;
+    $("geo").textContent = `local preview: ${G.note} (kept in the browser cache)`;
+    touch();
+  } catch (e) {
+    if (G.loading === key) { G.loading = null; G.failed = key; $("geo").textContent = "local preview unavailable: " + e.message; touch(); }
+  }
+}
+
+async function ensureSlice(ax) {                         // texture of one EM section; reloaded when the slider moves
+  const gl = GL.gl, index = S.info.slices_index[ax], want = `${S.info.version}|${ax}|${index}`;
+  const sl = G.slice[ax] || (G.slice[ax] = { key: null, loading: null, tex: null });
+  if (sl.key === want || sl.loading === want) return;
+  sl.loading = want;
+  try {
+    const d = await data("local_slice", { axis: ax, index, max_side: 1024 });
+    const bmp = await createImageBitmap(d.blob);
+    if (sl.loading !== want) return;
+    if (!sl.tex) sl.tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, sl.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const [sx, sy, sz] = S.info.size_um_xyz, [vz, vy, vx] = S.info.voxel_nm_zyx;
+    const c = (index + 0.5) * { x: vx, y: vy, z: vz }[ax] / 1000;
+    const q = ax === "z" ? [0, 0, c, sx, 0, c, sx, sy, c, 0, sy, c] : ax === "y" ? [0, c, 0, sx, c, 0, sx, c, sz, 0, c, sz] : [c, 0, 0, c, sy, 0, c, sy, sz, c, 0, sz];
+    const uv = [0, 0, 1, 0, 1, 1, 0, 1], rows = [];
+    for (const i of [0, 1, 2, 0, 2, 3]) rows.push(q[3 * i], q[3 * i + 1], q[3 * i + 2], uv[2 * i], uv[2 * i + 1]);
+    if (sl.vao) release(sl);
+    sl.vao = gl.createVertexArray(); gl.bindVertexArray(sl.vao);
+    sl.buffers = [buffer(gl, gl.ARRAY_BUFFER, new Float32Array(rows))];
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+    gl.bindVertexArray(null);
+    sl.key = want; sl.loading = null;
+    frameLocal();
+  } catch (e) { if (sl.loading === want) sl.loading = null; }
+}
+
+// the same camera as the server's box_camera: frame the selection's box (or the scene) from a direction
+function camera() {
+  const c = S.info.camera, size = S.info.size_um_xyz;
+  let lo = [0, 0, 0], hi = size.slice();
+  const boxes = S.ids.map((id) => S.bbox[id]).filter(Boolean);
+  if (boxes.length) { lo = [0, 1, 2].map((k) => Math.min(...boxes.map((b) => b[0][k]))); hi = [0, 1, 2].map((k) => Math.max(...boxes.map((b) => b[1][k]))); }
+  const ctr = [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), radius = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
+  const hf = 2 * Math.atan(c.haperture / (2 * c.focal)), vf = 2 * Math.atan(Math.tan(hf / 2) * c.height / c.width);
+  const dist = (1 / Math.min(Math.max(S.zoom, 0.05), 50)) * radius / Math.sin(Math.min(hf, vf) / 2);
+  const d = direction(), eye = [0, 1, 2].map((k) => ctr[k] + d[k] * dist);
+  const f = d.map((x) => -x), up = Math.abs(f[2]) > 0.999 ? [0, 1, 0] : [0, 0, 1];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  let r = cross(f, up); const rn = Math.hypot(...r); r = r.map((x) => x / rn);
+  const u = cross(r, f);
+  const V = [r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, -dot(r, eye), -dot(u, eye), dot(f, eye), 1];
+  const diag = Math.hypot(...size), near = Math.max(dist - 1.5 * diag, dist / 500), far = dist + 1.5 * diag, g = 1 / Math.tan(vf / 2);
+  const P = [g * c.height / c.width, 0, 0, 0, 0, g, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0];
+  const VP = new Float32Array(16);
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { let s = 0; for (let k = 0; k < 4; k++) s += P[k * 4 + j] * V[i * 4 + k]; VP[i * 4 + j] = s; }
+  return { VP, eye };
+}
+
+function drawLocal() {
+  const gl = GL.gl, cv = $("gl"), cam = camera();
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.clearColor(BG[0] / 255, BG[1] / 255, BG[2] / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const use = (name, flat) => { const { p, u } = GL.prog[name]; gl.useProgram(p); gl.uniformMatrix4fv(u.uVP, false, cam.VP); if (u.uEye) gl.uniform3fv(u.uEye, cam.eye); if (u.uFlat) gl.uniform1f(u.uFlat, flat ? 1 : 0); if (u.uSoft) gl.uniform1f(u.uSoft, S.mode === "mesh" ? 1 : 0); return u; };
+  let tris = 0;
+  if (!isShape() && G.mesh) {
+    const u = use("mesh", true); gl.uniform3fv(u.uLo, G.mesh.lo); gl.uniform3fv(u.uSpan, G.mesh.span);
+    gl.bindVertexArray(G.mesh.vao);
+    for (const part of G.mesh.parts) { gl.uniform3fv(u.uCol, part.col); gl.drawElements(gl.TRIANGLES, part.nt * 3, gl.UNSIGNED_INT, part.t0 * 12); }
+    tris += G.mesh.tris;
+  }
+  const inst = (o, name, rad) => { if (!o || !o.n) return; const u = use(name, false); gl.uniform1f(u.uRad, rad); gl.bindVertexArray(o.vao); gl.drawElementsInstanced(gl.TRIANGLES, o.count, gl.UNSIGNED_SHORT, 0, o.n); tris += o.n * o.count / 3; };
+  if (S.mode === "blobs") inst(G.blobs, "ball", 0);
+  if (S.mode === "skeleton") { const r = S.thin ? G.thinRadius : 0; inst(G.atoms, "ball", r); inst(G.edges, "tube", r); }
+  if (S.slices) {
+    const u = use("slice", false); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(u.uTex, 0);
+    for (const ax of ["x", "y", "z"]) { const sl = G.slice[ax]; ensureSlice(ax); if (sl && sl.vao) { gl.bindTexture(gl.TEXTURE_2D, sl.tex); gl.bindVertexArray(sl.vao); gl.drawArrays(gl.TRIANGLES, 0, 6); } }
+  }
+  gl.bindVertexArray(null);
+  const now = performance.now();
+  S.ltimes = S.ltimes.filter((t) => now - t < 1000); S.ltimes.push(now); S.frames++;
+  S.localTris = tris;
+  if (S.stop && S.rotate && S.frames >= S.stop) { S.rotate = false; $("rotate").checked = false; touch(); }
+}
+
+function frameLocal() {                                  // draw on the next animation frame, once
+  if (!localReady() || GL.raf) return;
+  GL.raf = requestAnimationFrame(() => {
+    GL.raf = 0;
+    if (!localReady()) return;
+    drawLocal();
+    if (S.shown === "local") $("stats").textContent = `drawn here · ${Math.round(S.localTris).toLocaleString()} triangles · ${S.ltimes.length} frames in the last second`;
+  });
+}
+
+function fit() {                                         // the stage keeps the server image's shape
+  const m = $("main"), c = (S.info && S.info.camera) || { width: 16, height: 9 };
+  const k = Math.min(m.clientWidth / c.width, m.clientHeight / c.height), w = Math.floor(c.width * k), h = Math.floor(c.height * k);
+  $("stage").style.width = w + "px"; $("stage").style.height = h + "px";
+  const cv = $("gl"), dpr = S.check ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+  const cw = S.check ? c.width : Math.round(w * dpr), ch = S.check ? c.height : Math.round(h * dpr);
+  if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+  frameLocal();
+}
+addEventListener("resize", fit);
+
+function showing(what) {                                 // "local": the canvas; "image": a server frame on top of it
+  S.shown = what;
+  $("view").style.visibility = what === "image" ? "visible" : "hidden";
+  $("gl").style.visibility = localReady() ? "visible" : "hidden";
+}
+
+// ------------------------------------------------------------------ frames from the server
+function show(f, label) {
+  if (S.url) URL.revokeObjectURL(S.url);
+  S.url = URL.createObjectURL(f.blob);
+  $("view").src = S.url;
+  showing("image");
+  const now = performance.now();
+  S.times = S.times.filter((t) => now - t < 1000); S.times.push(now); S.peak = Math.max(S.peak, S.times.length);
+  S.lastStill = { label, server_ms: Number(f.meta.ms || 0), round_trip_ms: Math.round(f.rt), kB: Math.round(f.blob.size / 1024) };
+  $("stats").textContent = `${label} · server ${S.lastStill.server_ms.toFixed(1)} ms · round trip ${f.rt.toFixed(0)} ms · ${S.lastStill.kB} kB` +
+    (localReady() ? "" : ` · ${S.times.length} frames in the last second (peak ${S.peak})`);
+}
+
+function frameCall(draft) {                              // draft: half size and lighter JPEG, for a view that is moving
+  const a = viewArgs(), q = draft ? { scale: 0.5, quality: 70 } : { scale: 1, quality: 90 };
+  if (S.mode === "mesh") return call("render", { ...a, accum: draft ? 1 : 4, fmt: "jpg", save: false, ...q }, true);
+  const how = isShape() ? { rep: S.mode, skeleton_radius: S.thin ? "thin" : "medial" } : { mode: S.mode };
+  return call("render_volume", { ...a, ...how, fmt: "jpg", save: false, ...q }, true);
+}
+const frameLabel = (draft) => (S.mode === "mesh" ? "RTX" : S.mode === "seg" ? "voxels" : S.mode === "em" ? "EM volume" : S.mode) + (draft ? " (draft)" : "");
+
+async function stream() {                       // every frame from the server; one request in flight, the latest state wins
+  if (S.busy) { S.dirty = true; return; }
+  S.busy = true;
+  try {
+    do {
+      S.dirty = false;
+      if (isShape() && !haveShapes()) { msg("skeletons and blobs are not computed for this scene: press Build"); break; }
+      const draft = S.refine;
+      const f = await frameCall(draft);
+      if (!f.blob) throw new Error("no image in the reply");
+      if (!localReady()) { show(f, frameLabel(draft)); S.frames++; msg(""); }
+      if (S.stop && S.rotate && S.frames >= S.stop) { S.rotate = false; $("rotate").checked = false; }
+    } while (S.dirty && !localReady());
+  } catch (e) { msg(e.message); } finally { S.busy = false; }
+  if (S.refine && !S.rotate && !localReady()) { clearTimeout(S.timer); S.timer = setTimeout(still, 350, S.seq); }
+}
+
+async function still(token) {                   // the full-quality frame once the view has been still for a moment
+  if (token !== S.seq) return;
+  if (S.busy) { S.timer = setTimeout(still, 100, token); return; }
+  S.busy = true;
+  try {
+    const f = await frameCall(false);
+    if (f.blob && token === S.seq) { show(f, frameLabel(false) + " from the server"); msg(""); if (S.check) selfcheck(); }
+  } catch (e) { msg(e.message); } finally { S.busy = false; }
+  if (S.dirty) { S.dirty = false; touch(); }
+}
+
+function touch() {                              // the view or the selection changed
+  if (!S.scene) return;
+  S.seq++; clearTimeout(S.timer);
+  if (localOK()) ensureGeometry();
+  if (localReady()) {
+    msg("");
+    showing("local"); frameLocal();
+    if (S.refine && !S.rotate) S.timer = setTimeout(still, 350, S.seq);
+    return;
+  }
+  showing(S.shown === "image" ? "image" : "");
+  stream();
+}
+
+// test: how well does the local drawing match the server's frame of the same view? (silhouettes, slices off)
+async function selfcheck() {
+  if (!localReady() || S.checked === S.seq) return;
+  S.checked = S.seq;
+  const gl = GL.gl, cv = $("gl"), w = cv.width, h = cv.height;
+  drawLocal();
+  const a = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, a);
+  const img = $("view"); await img.decode();
+  const c2 = document.createElement("canvas"); c2.width = w; c2.height = h;
+  const ctx = c2.getContext("2d"); ctx.drawImage(img, 0, 0, w, h);
+  const b = ctx.getImageData(0, 0, w, h).data, bg = [b[0], b[1], b[2]];
+  let na = 0, nb = 0, both = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = ((h - 1 - y) * w + x) * 4, j = (y * w + x) * 4;                      // readPixels starts at the bottom row
+    const fa = Math.abs(a[i] - BG[0]) + Math.abs(a[i + 1] - BG[1]) + Math.abs(a[i + 2] - BG[2]) > 24;
+    const fb = Math.abs(b[j] - bg[0]) + Math.abs(b[j + 1] - bg[1]) + Math.abs(b[j + 2] - bg[2]) > 36;
+    na += fa; nb += fb; both += fa && fb;
+  }
+  window.I4C_CHECK = { mode: S.mode, thin: S.thin, ids: S.ids.length, az: S.az, el: S.el, zoom: S.zoom, width: w, height: h,
+                       local_px: na, server_px: nb, iou: both / Math.max(1, na + nb - both), server_covered: both / Math.max(1, nb), local_outside: 1 - both / Math.max(1, na) };
+  call("client_stats", { selfcheck: window.I4C_CHECK }).catch(() => {});
+}
+
+// what this page measured, for the server's log (out/server/client_stats.txt): numbers through the real link
+let reported = -1;
+setInterval(() => {
+  if (!S.scene || S.frames === reported) return;
+  reported = S.frames;
+  call("client_stats", { scene: S.scene, mode: S.mode, shown: S.ids.length || "all", local_preview: localReady(), local_frames_last_second: S.ltimes.filter((t) => performance.now() - t < 1000).length,
+                         local_triangles: Math.round(S.localTris || 0), geometry: G.note, server_frame: S.lastStill, frames: S.frames }).catch(() => {});
+}, 5000);
+window.I4C = { S, G, GL, localReady, stats: () => ({ shown: S.shown, local: localReady(), fps: S.ltimes.filter((t) => performance.now() - t < 1000).length, frames: S.frames, tris: S.localTris, note: G.note, still: S.lastStill, text: $("stats").textContent, msg: $("msg").textContent }) };
+
+// ------------------------------------------------------------------ panel
+function listNeurons() {
+  const box = $("neurons"); box.textContent = "";
+  for (const n of S.neurons) {
+    const row = document.createElement("div"); row.className = "n";
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = S.ids.includes(String(n.id));
+    cb.onchange = () => { S.ids = cb.checked ? [...S.ids, String(n.id)] : S.ids.filter((x) => x !== String(n.id)); count(); touch(); };
+    const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = color(n.id);
+    const id = document.createElement("span"); id.className = "id"; id.textContent = n.id; id.onclick = () => inspect(String(n.id));
+    const vol = document.createElement("span"); vol.className = "dim"; vol.textContent = Number(n.volume_um3).toFixed(3) + " µm³";
+    row.append(cb, sw, id, vol); box.append(row);
+  }
+  count();
+}
+const count = () => { $("count").textContent = `${S.ids.length || "all"} shown · ${S.neurons.length} of ${S.info.n_neurons} listed`; };
+async function select(ids) {
+  ids = ids.map(String);
+  for (const id of ids) if (!S.bbox[id]) { try { S.bbox[id] = (await call("neuron_info", { id })).bbox_um; } catch (e) {} }   // boxes frame the local camera
+  S.ids = ids; listNeurons(); touch();
+}
+
+async function inspect(id) {
+  try {
+    const n = await call("neuron_info", { id }), c = await call("contacts", { id, top: 8 });
+    const el = $("info"); el.textContent = "";
+    const head = document.createElement("div");
+    head.textContent = `${id}: ${Number(n.volume_um3).toFixed(3)} µm³, extent ${n.extent_um.map((x) => Number(x).toFixed(2)).join(" × ")} µm, ` +
+      `${c.n_partners} contacts` + (n.synapses_out !== undefined ? `, ${n.synapses_out} synapses out` : "");
+    el.append(head);
+    for (const p of c.partners) {
+      const d = document.createElement("div"), a = document.createElement("a");
+      a.textContent = p.id; a.title = "show together with the current selection"; a.onclick = () => select([...new Set([...S.ids, id, String(p.id)])]);
+      d.append("touches ", a, ` (${Number(p.area_um2).toFixed(3)} µm²)`); el.append(d);
+    }
+  } catch (e) { msg(e.message); }
+}
+
+async function openScene() {
+  S.info = await call("scene_info");
+  S.scene = S.info.scene;
+  if (!S.info.camera) { S.info.camera = { focal: 50, haperture: 20.955, width: 16, height: 9 }; S.local = false; $("local").checked = false; $("local").disabled = true; }   // an older server
+  const [nz, ny, nx] = S.info.shape_zyx;
+  $("sceneinfo").textContent = `${S.info.scene}: ${S.info.size_um_xyz.map((x) => Number(x).toFixed(1)).join(" × ")} µm, ${S.info.n_neurons} neurons`;
+  shapeUI(); fit();
+  for (const [ax, n] of [["x", nx], ["y", ny], ["z", nz]]) {
+    $("s" + ax).max = n - 1; $("s" + ax).value = S.info.slices_index[ax]; $("v" + ax).textContent = S.info.slices_index[ax];
+  }
+  S.neurons = (await call("list_neurons", { limit: 300 })).neurons;
+  S.bbox = {};
+  for (const n of S.neurons) if (n.bbox_um) S.bbox[String(n.id)] = n.bbox_um;
+  Object.assign(S, HOME);
+  await select(S.neurons.slice(0, 5).map((n) => n.id));
+}
+
+function shapeUI() {                             // rows that only apply to the skeleton and blob modes
+  const shape = isShape(), sh = S.info && S.info.shapes;
+  $("thinrow").hidden = S.mode !== "skeleton";
+  $("buildrow").hidden = !(shape && sh && !sh.available);
+  $("shapeinfo").textContent = shape && sh && sh.available
+    ? `${sh.blobs} blobs and ${sh.skeleton_nodes} skeleton nodes in ${sh.neurons} neurons (pruning ${sh.const_nm} nm for the skeleton, ${sh.blob_const_nm} nm for the blobs; spacing ${sh.beta} radii)` : "";
+}
+
+async function init() {
+  try { if (!initGL()) throw new Error("this browser has no WebGL 2"); }
+  catch (e) { S.local = false; $("local").checked = false; $("local").disabled = true; $("geo").textContent = "local preview unavailable: " + e.message; }
+  const st = await call("status");
+  const sc = await call("list_scenes");
+  for (const name of sc.cached) { const o = document.createElement("option"); o.value = o.textContent = name; $("scene").append(o); }
+  if (st.scene) { $("scene").value = st.scene; await openScene(); } else msg("choose a scene and press Load");
+}
+
+$("load").onclick = async () => {
+  const key = $("scene").value, k = key.indexOf("_");
+  msg(`loading ${key}… (a scene meshed before the registration fix is rebuilt first; that can take minutes)`);
+  try { await call("load_scene", { dataset: key.slice(0, k), name: key.slice(k + 1) }); await openScene(); } catch (e) { msg(e.message); }
+};
+for (const r of document.getElementsByName("mode")) { r.checked = r.value === S.mode; r.onchange = () => { S.mode = r.value; shapeUI(); touch(); }; }
+$("thin").checked = S.thin;
+$("thin").onchange = (e) => { S.thin = e.target.checked; touch(); };
+$("build").onclick = async () => {
+  msg("computing skeletons and blobs for every neuron of this scene… this takes minutes");
+  try { await call("build_shapes"); S.info = await call("scene_info"); shapeUI(); msg(""); touch(); } catch (e) { msg(e.message); }
+};
+$("slices").checked = S.slices;
+$("slices").onchange = (e) => { S.slices = e.target.checked; touch(); };
+$("syn").onchange = (e) => { S.syn = e.target.checked; touch(); };
+$("local").checked = S.local;
+$("local").onchange = (e) => { S.local = e.target.checked; touch(); };
+$("refine").checked = S.refine;
+$("refine").onchange = (e) => { S.refine = e.target.checked; touch(); };
+$("rotate").checked = S.rotate;
+$("rotate").onchange = (e) => { S.rotate = e.target.checked; touch(); };
+$("reset").onclick = () => { Object.assign(S, HOME); touch(); };
+$("top5").onclick = () => select(S.neurons.slice(0, 5).map((n) => n.id));
+$("top20").onclick = () => select(S.neurons.slice(0, 20).map((n) => n.id));
+$("all").onclick = () => select([]);
+
+let sliceChain = Promise.resolve();
+for (const ax of ["x", "y", "z"]) $("s" + ax).oninput = (e) => {
+  const index = Number(e.target.value); $("v" + ax).textContent = index;
+  S.info.slices_index[ax] = index; touch();                   // the local preview follows at once
+  sliceChain = sliceChain.then(async () => {
+    if (Number($("s" + ax).value) !== index) return;          // a newer position is already queued
+    try { await call("set_slice", { axis: ax, index }); touch(); } catch (err) { msg(err.message); }
+  });
+};
+
+function theme(t) {
+  if (t) { document.documentElement.dataset.theme = t; try { localStorage.setItem("i4c-theme", t); } catch (e) {} }
+  $("theme").textContent = document.documentElement.dataset.theme === "light" ? "Dark theme" : "Light theme";
+}
+$("theme").onclick = () => theme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+theme();
+
+const stage = $("stage");
+let last = null;
+stage.onpointerdown = (e) => { last = [e.clientX, e.clientY]; stage.setPointerCapture(e.pointerId); stage.classList.add("drag"); e.preventDefault(); };
+stage.onpointerup = stage.onpointercancel = () => { last = null; stage.classList.remove("drag"); };
+stage.onpointermove = (e) => {
+  if (!last) return;
+  S.az -= (e.clientX - last[0]) * 0.4; S.el = Math.max(-85, Math.min(85, S.el + (e.clientY - last[1]) * 0.4));
+  last = [e.clientX, e.clientY]; touch();
+};
+$("main").addEventListener("wheel", (e) => { e.preventDefault(); S.zoom = Math.max(0.5, Math.min(6, S.zoom * Math.exp(-e.deltaY * 0.0015))); touch(); }, { passive: false });
+let spun = performance.now();
+(function spin(now) {                            // 40 degrees per second when drawn here; one step per frame from the server
+  const dt = Math.min(0.1, ((now || performance.now()) - spun) / 1000); spun = now || performance.now();
+  if (S.rotate && S.scene) { if (localReady()) { S.az += 40 * dt; touch(); } else if (!S.busy) { S.az += 1.5; touch(); } }
+  requestAnimationFrame(spin);
+})();
+
+fit();
+init().catch((e) => msg("cannot reach the render server: " + e.message));
+</script>
+</body>
+</html>

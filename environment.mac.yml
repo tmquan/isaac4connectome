@@ -1,0 +1,13 @@
+# Local control env on the Mac: remote orchestration, MCP client, light data inspection.
+# Rendering and heavy compute run on the servers, not here.
+name: i4c
+channels:
+  - conda-forge
+dependencies:
+  - python=3.14
+  - pip
+  - numpy
+  - h5py
+  - pyyaml
+  - pip:
+      - mcp
